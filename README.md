@@ -28,7 +28,10 @@ OpenRouter · vanilla JS · Docker
   listings, through one conversation
 - 🎯 **Search in plain language with exact criteria:** city, sale or rent, type, bedrooms and
   budget ("villas in Riyadh under 2M"). Budgets are enforced in code, never guessed.
-- 💬 **Conversational refinement:** "what about Jeddah?" keeps your earlier criteria
+- 💬 **Conversational refinement:** "what about Jeddah?" keeps your earlier criteria, even
+  after a "thanks" in between
+- 👋 **Natural small talk:** greetings, thanks, "who are you?", "what model are you?" are
+  answered instantly (~2 ms, no AI call), including Arabic greetings and emoji
 - 🔗 **Verifiable answers:** every fact cites its source page, with source cards that send
   traffic back to DarGlobal and Wasalt
 - 🌍 **Projects by country**, **investment and residency guidance**, **market insight**
@@ -40,6 +43,9 @@ OpenRouter · vanilla JS · Docker
 
 - **Hybrid retrieval:** BM25 + `bge-small` embeddings fused with Reciprocal Rank Fusion, with
   metadata filters applied *before* ranking
+- **Intent routing before RAG:** deterministic small-talk detection answers greetings and
+  questions about the bot without retrieval or an LLM call, saving latency and free-tier
+  quota; anything containing a real question still goes through RAG
 - **Grounded generation:** citation-enforcing prompt with a prompt-injection defence
 - **End-to-end streaming:** Server-Sent Events with a typed event contract; first word in
   ~1–2 s
@@ -51,7 +57,7 @@ OpenRouter · vanilla JS · Docker
   handling, XSS-safe rendering
 - **Production container:** multi-stage, non-root, health-checked, **deployed on Render**
   (Docker, auto-deploy on push); Cloud Run-ready
-- **Quality:** 68 offline unit tests (~1 s), a 7-check end-to-end smoke test, ruff, and one
+- **Quality:** 142 offline unit tests (~1 s), a 7-check end-to-end smoke test, ruff, and one
   verified-green commit per feature
 
 ➡️ Full catalogue with code locations, tests, a 5-minute demo script and engineering
@@ -268,11 +274,16 @@ is the quickest way to learn the codebase:
 1. **Browser → API.** `app/static/app.js` POSTs `{message, history}` to `/api/chat` and reads
    the streamed reply. In `app/main.py` the request is validated (Pydantic schemas),
    rate-limited per IP, and handed to `ChatService.stream()`.
+   - **Small-talk check first.** `app/rag/smalltalk.py` tests whether the *whole* message is
+     small talk ("hi", "thanks", "who built you?", "👋"). If so, a fixed reply is streamed
+     back in ~2 ms and steps 2–5 are skipped. "Hi, villas in Riyadh…" is *not* small talk, so
+     it continues below.
 2. **Filters.** `app/rag/query_parser.py` turns the text into
    `QueryFilters(city="Riyadh", purpose="sale", property_type="Villa", max_price=2_000_000)`.
    City and type names are normalised through `app/rag/vocab.py`, the same table the data
    pipeline uses. For a short follow-up such as "what about Jeddah?" (8 words or fewer),
-   `service.py` merges in the filters from the previous question.
+   `service.py` merges in the filters from the previous *real* question, skipping small-talk
+   turns such as "thanks" in between.
 3. **Search.** `app/rag/retriever.py` scores all 1,484 documents with **BM25** (keywords)
    and with **embeddings** (meaning). It combines the two rankings using Reciprocal Rank
    Fusion. Listings that break a filter are removed *before* ranking. When the question has
@@ -302,7 +313,8 @@ app/                         the web service
     retriever.py             hybrid BM25 + embedding search with metadata filters
     embeddings.py            fastembed wrapper (normalised vectors)
     prompt.py                system prompt and context formatting
-    service.py               orchestration: retrieve → prompt → stream events
+    smalltalk.py             instant replies for greetings, thanks, questions about the bot
+    service.py               orchestration: small talk? → retrieve → prompt → stream events
   static/                    chat UI: index.html, app.js, markdown.js, styles.css (no build step)
 pipeline/
   build_documents.py         data/raw → data/processed/documents.jsonl
@@ -399,7 +411,7 @@ The response is `text/event-stream`. Every event has a JSON `data` payload:
 |---|---|---|
 | `sources` | `{"sources": [{"n", "title", "url", "source", "kind", …}]}` | Always first. Listings also include `city`, `district`, `purpose`, `price`, `bedrooms`. `n` matches the `[n]` citations in the answer. |
 | `token` | `{"t": "text"}` | Repeated. Concatenate them to get the answer (Markdown). |
-| `done` | `{"model": "...", "elapsed_s": 4.2}` | Last event on success |
+| `done` | `{"model": "...", "elapsed_s": 4.2}` | Last event on success. For small talk: `{"model": null, "handled_by": "smalltalk", "intent": "greeting", ...}`, with an empty `sources` list and one `token`. |
 | `error` | `{"message": "..."}` | Last event on failure. The message is safe to show users. |
 
 Errors before streaming starts come back as normal HTTP responses: `422` for invalid input,
@@ -517,6 +529,14 @@ print(svc.build_messages(q, [], res)[-1]["content"][:2000])  # the exact prompt
 EOF
 ```
 
+**Add a small-talk phrase or change a canned reply.**
+Edit the patterns (`GREETING`, `THANKS`, `ABOUT`…) or `_REPLIES` in `app/rag/smalltalk.py`, and add
+the phrase to `tests/test_smalltalk.py`. Also add a test that a *real question* starting with the
+same words still returns `None`, so small talk never swallows a property question:
+```bash
+.venv/bin/python -c "from app.rag.smalltalk import detect_smalltalk as d; print(d('hi'), d('hi, villas in Riyadh'))"
+```
+
 **Change how the bot answers** (tone, format, rules).
 Edit `SYSTEM_PROMPT` in `app/rag/prompt.py`, then run `make smoke`, which checks citations,
 budgets, "I don't know" and injection resistance.
@@ -594,6 +614,7 @@ project needs billing enabled.
 | First visit takes ~50 s, or shows a Render loading page | The free instance was asleep (15 min idle) | Wait once, or keep it warm with an uptime monitor on `/api/health` |
 | Chat shows **"network error"** partway through an answer; browser console shows `ERR_QUIC_PROTOCOL_ERROR` | The browser's HTTP/3 (QUIC, over UDP) connection to the host's CDN dropped on an unreliable network. The server still returned 200. | Ask again: Chrome falls back to a TCP connection after a QUIC failure |
 | Listing questions return nothing | Filters too strict for the ~900-listing sample | Check the parsed filters with the snippet in section 10 |
+| A question gets a canned greeting-style reply instead of an answer | The whole message matched a small-talk pattern | Check with `detect_smalltalk(...)` (section 10) and tighten the pattern; add the question as a negative test |
 
 ## 13. Design decisions
 

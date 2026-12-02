@@ -140,7 +140,9 @@
           paint();
           const meta = document.createElement("div");
           meta.className = "meta";
-          meta.textContent = `${data.model || "model"} · ${data.elapsed_s}s`;
+          meta.textContent = data.handled_by === "smalltalk"
+            ? "Instant reply · no AI call"
+            : `${data.model || "model"} · ${data.elapsed_s}s`;
           bubble.appendChild(meta);
         }
       }

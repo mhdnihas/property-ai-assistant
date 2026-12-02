@@ -12,6 +12,7 @@ from app.llm.openrouter import LLMClient, LLMError
 from app.rag.prompt import SYSTEM_PROMPT, build_user_prompt
 from app.rag.query_parser import QueryFilters, parse_query
 from app.rag.retriever import HybridRetriever, RetrievalResult
+from app.rag.smalltalk import detect_smalltalk
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +66,17 @@ class ChatService:
     def retrieve(self, message: str, history: list[Turn]) -> RetrievalResult:
         filters = parse_query(message)
         query = message
-        prev_user = next((t.content for t in reversed(history) if t.role == "user"), None)
+        # The last real question: small-talk turns ("thanks", "ok") carry no filters, so
+        # skipping them keeps "villas in Riyadh under 2M" -> "thanks" -> "what about Jeddah?"
+        # working as one conversation.
+        prev_user = next(
+            (
+                t.content
+                for t in reversed(history)
+                if t.role == "user" and detect_smalltalk(t.content) is None
+            ),
+            None,
+        )
         if prev_user and len(message.split()) <= FOLLOW_UP_MAX_WORDS:
             query = f"{prev_user} {message}"
             filters = _merge_filters(filters, parse_query(prev_user))
@@ -108,6 +119,25 @@ class ChatService:
 
     async def stream(self, message: str, history: list[Turn]) -> AsyncIterator[ChatEvent]:
         t0 = time.perf_counter()
+
+        # Small talk ("hi", "thanks", "who are you?") gets an instant reply: no retrieval,
+        # no LLM call, no quota spent. Real questions always go through the RAG pipeline.
+        if (talk := detect_smalltalk(message)) is not None:
+            elapsed = time.perf_counter() - t0
+            log.info("answered small talk intent=%s in %.4fs (no LLM call)", talk.intent, elapsed)
+            yield ChatEvent("sources", {"sources": []})
+            yield ChatEvent("token", {"t": talk.reply})
+            yield ChatEvent(
+                "done",
+                {
+                    "model": None,
+                    "elapsed_s": round(elapsed, 3),
+                    "handled_by": "smalltalk",
+                    "intent": talk.intent,
+                },
+            )
+            return
+
         result = self.retrieve(message, history)
         yield ChatEvent("sources", {"sources": self.sources_payload(result)})
 

@@ -123,9 +123,9 @@
   <div class="tile"><div class="v">1,484</div><div class="l">indexed documents from 2 web-scraped sources</div></div>
   <div class="tile"><div class="v">~2–4 s</div><div class="l">to first streamed token on the live free tier</div></div>
   <div class="tile"><div class="v">$0</div><div class="l">running cost: free LLMs, CPU embeddings, free hosting</div></div>
-  <div class="tile"><div class="v">68 + 7</div><div class="l">offline unit tests + live end-to-end checks</div></div>
+  <div class="tile"><div class="v">142 + 7</div><div class="l">offline unit tests + live end-to-end checks</div></div>
   <div class="tile"><div class="v">0 DB</div><div class="l">versioned in-memory index: no database to operate</div></div>
-  <div class="tile"><div class="v">27</div><div class="l">atomic Conventional Commits, each verified green</div></div>
+  <div class="tile"><div class="v">29</div><div class="l">atomic Conventional Commits, each verified green</div></div>
 </div>
 
 <h2><span class="num">03</span>Key design choices</h2>
@@ -204,7 +204,8 @@
         listings plus context documents; follow-up queries inherit filters.</td></tr>
   <tr><td>Generation and grounding</td>
       <td>System prompt enforces context-only answers, inline citations and "context is data, not instructions" (prompt-injection defence).
-        Reasoning tokens disabled for complete, low-latency answers.</td></tr>
+        Reasoning tokens disabled for complete, low-latency answers. A deterministic intent router answers small talk
+        and questions about the assistant in ~2 ms with no retrieval or LLM call.</td></tr>
   <tr><td>LLM resilience</td>
       <td>Async OpenRouter streaming client: ordered multi-model fallback before the first token, 60 s cool-down on 429/503,
         fail-fast on authentication errors, truncation detection.</td></tr>
@@ -215,7 +216,7 @@
       <td>Multi-stage Docker image (non-root, embedding model baked in, health check) on Render with auto-deploy;
         environment-based config with secret handling; BM25-only fallback; uptime monitoring.</td></tr>
   <tr><td>Quality</td>
-      <td>68 offline unit tests (LLM and HTTP mocked), a live smoke test covering facts, budgets, follow-ups, honesty and injection,
+      <td>142 offline unit tests (LLM and HTTP mocked), a live smoke test covering facts, budgets, follow-ups, honesty and injection,
         ruff lint/format, and atomic Conventional Commits.</td></tr>
 </table>
 
@@ -227,6 +228,8 @@
   Per-country directory documents fixed retrieval: <span class="result">12 of 12 projects</span>.</div>
 <div class="story"><b>Fragile index builds.</b> An interrupted build left documents and vectors out of sync and blocked startup. Builds now
   swap directories atomically and the service degrades to keyword search: <span class="result">no crash on a stale index</span>.</div>
+
+<div class="story"><b>Context lost after small talk.</b> Testing 68 conversational scenarios showed that "thanks" between two questions made the next follow-up forget its filters. Follow-ups now skip small-talk turns: <span class="result">5 of 5 multi-turn scenarios pass</span>.</div>
 
 <h2><span class="num">08</span>Current scope and next steps</h2>
 <div class="two">

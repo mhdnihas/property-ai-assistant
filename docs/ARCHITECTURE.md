@@ -78,7 +78,11 @@ flowchart TB
         UC8["Manipulation attempt<br/>refuses, stays on topic"]
     end
 
-    USER --> UC1 & UC2 & UC3 & UC4 & UC6 & UC7 & UC8
+    subgraph Conv["Conversation"]
+        UC9["Small talk and 'about the bot'<br/>'hi', 'thanks', 'who built you?'<br/>instant reply, no AI call"]
+    end
+
+    USER --> UC1 & UC2 & UC3 & UC4 & UC6 & UC7 & UC8 & UC9
     UC4 --> UC5
 ```
 
@@ -229,6 +233,7 @@ flowchart TB
         RET["retriever.py<br/>HybridRetriever"]
         EMB["embeddings.py<br/>Embedder"]
         PR["prompt.py<br/>SYSTEM_PROMPT, build_user_prompt"]
+        SMT["smalltalk.py<br/>detect_smalltalk, instant replies"]
         MOD["models.py<br/>Document, ScoredDocument"]
     end
 
@@ -247,6 +252,7 @@ flowchart TB
     FACTORY --> SVC
     CHAT --> RL
     CHAT --> SVC
+    SVC --> SMT
     SVC --> QP --> VOC
     SVC --> RET
     SVC --> PR
@@ -281,11 +287,16 @@ sequenceDiagram
         API-->>UI: 429 + Retry-After
     end
     API->>S: stream(message, history)
+    S->>S: detect_smalltalk(message)
+    alt whole message is small talk ("hi", "thanks", "who built you?")
+        S-->>API: sources [] + one token + done (handled_by: smalltalk)
+        API-->>UI: SSE in about 2 ms, no retrieval, no LLM call
+    else a real question
     S->>P: parse_query(message)
     P-->>S: QueryFilters(city, purpose, type, max_price)
     opt short follow-up (8 words or fewer)
-        S->>P: parse_query(previous question)
-        S->>S: merge missing filters from previous question
+        S->>P: parse_query(previous real question, skipping small talk)
+        S->>S: merge missing filters from that question
     end
     S->>R: search(query, filters, k=8)
     R->>R: drop listings that fail filters
@@ -312,6 +323,7 @@ sequenceDiagram
     end
     S-->>API: event "done" {model, elapsed}
     API-->>UI: SSE done
+    end
     UI->>U: answer + source cards
 ```
 
@@ -320,7 +332,7 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     Q["User question"] --> PARSE["parse_query()<br/>city, purpose, type,<br/>bedrooms, price range"]
-    PARSE --> FU{"Short follow-up<br/>and previous question?"}
+    PARSE --> FU{"Short follow-up<br/>and previous real question?<br/>(small-talk turns skipped)"}
     FU -- yes --> MERGE["Prepend previous question to query<br/>inherit missing filters"]
     FU -- no --> MASK
     MERGE --> MASK["Build allowed-mask<br/>listing docs must satisfy every filter<br/>non-listing docs always allowed"]
@@ -508,7 +520,7 @@ flowchart LR
     subgraph DEV["Developer machine"]
         CODE["Code + data/index"]
         ENV[".env<br/>local key, git-ignored"]
-        TEST["make check<br/>68 unit tests + lint"]
+        TEST["make check<br/>142 unit tests + lint"]
         CODE --> TEST
     end
 

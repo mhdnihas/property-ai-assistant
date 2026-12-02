@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.rag.retriever import HybridRetriever
-from app.rag.service import ChatService
+from app.rag.service import ChatService, Turn
 from tests.conftest import FakeLLM
 
 
@@ -83,7 +83,7 @@ def test_history_is_forwarded_and_follow_up_inherits_filters(
 
 def test_llm_error_becomes_error_event(make_client) -> None:  # type: ignore[no-untyped-def]
     with make_client(FakeLLM(fail="All AI models are busy")) as client:
-        r = client.post("/api/chat", json={"message": "hello"})
+        r = client.post("/api/chat", json={"message": "Tell me about Trump Tower Jeddah"})
     events = parse_sse(r.text)
     assert events[-1] == ("error", {"message": "All AI models are busy"})
 
@@ -91,7 +91,9 @@ def test_llm_error_becomes_error_event(make_client) -> None:  # type: ignore[no-
 def test_missing_api_key_reports_configuration_error(make_client) -> None:  # type: ignore[no-untyped-def]
     with make_client(None) as client:
         assert client.get("/api/health").json()["llm_configured"] is False
-        events = parse_sse(client.post("/api/chat", json={"message": "hello"}).text)
+        events = parse_sse(
+            client.post("/api/chat", json={"message": "Tell me about Trump Tower Jeddah"}).text
+        )
     assert events[-1][0] == "error"
     assert "OPENROUTER_API_KEY" in events[-1][1]["message"]
 
@@ -141,3 +143,47 @@ def test_docs_redirects_to_api_docs(make_client, fake_llm: FakeLLM) -> None:  # 
         assert r.status_code == 307
         assert r.headers["location"] == "/api/docs"
         assert client.get("/docs").status_code == 200  # lands on Swagger UI
+
+
+@pytest.mark.parametrize("greeting", ["hi", "Thanks!", "who are you?"])
+def test_small_talk_is_answered_without_calling_the_llm(
+    make_client, fake_llm: FakeLLM, greeting: str
+) -> None:  # type: ignore[no-untyped-def]
+    with make_client(fake_llm) as client:
+        r = client.post("/api/chat", json={"message": greeting})
+    events = parse_sse(r.text)
+    assert [e for e, _ in events] == ["sources", "token", "done"]
+    assert events[0][1]["sources"] == []
+    assert events[-1][1]["handled_by"] == "smalltalk"
+    assert fake_llm.calls == []  # no LLM request was made
+
+
+def test_small_talk_works_without_an_api_key(make_client) -> None:  # type: ignore[no-untyped-def]
+    with make_client(None) as client:
+        events = parse_sse(client.post("/api/chat", json={"message": "hello"}).text)
+    assert events[-1][0] == "done"
+    assert "Property AI Assistant" in events[1][1]["t"]
+
+
+def test_greeting_with_a_question_still_uses_rag(make_client, fake_llm: FakeLLM) -> None:  # type: ignore[no-untyped-def]
+    with make_client(fake_llm) as client:
+        client.post("/api/chat", json={"message": "Hi, tell me about Trump Tower Jeddah"})
+    assert len(fake_llm.calls) == 1
+
+
+@pytest.mark.parametrize("small_talk", ["thanks", "ok", "👍"])
+def test_follow_up_after_small_talk_keeps_earlier_filters(retriever, small_talk: str) -> None:  # type: ignore[no-untyped-def]
+    # Regression: "villas in Riyadh under 2M" -> "thanks" -> "what about Jeddah?" used to lose
+    # villa/sale/budget because the previous user message was the small talk.
+    svc = ChatService(retriever, None)
+    history = [
+        Turn("user", "villas for sale in Riyadh under 2 million"),
+        Turn("assistant", "Here are villas."),
+        Turn("user", small_talk),
+        Turn("assistant", "You're welcome!"),
+    ]
+    filters = svc.retrieve("what about Jeddah?", history).filters
+    assert filters.city == "Jeddah"
+    assert filters.property_type == "Villa"
+    assert filters.purpose == "sale"
+    assert filters.max_price == 2_000_000
